@@ -1,0 +1,118 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Make Android project
+        run: |
+          mkdir -p app/src/main/python app/src/main/java/com/arb/tool
+          cp arbitrage*.py app/src/main/python/arbitrage_tool.py
+
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          END
+
+          cat > build.gradle <<'END'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'com.chaquo.python' version '16.0.0' apply false
+          }
+          END
+
+          cat > app/build.gradle <<'END'
+          plugins {
+              id 'com.android.application'
+              id 'com.chaquo.python'
+          }
+          android {
+              namespace 'com.arb.tool'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.arb.tool'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+                  ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+              }
+          }
+          chaquopy { defaultConfig { version = '3.11' } }
+          END
+
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="Arbitrage" android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Black.NoTitleBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          END
+
+          cat > app/src/main/java/com/arb/tool/MainActivity.java <<'END'
+          package com.arb.tool;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          import com.chaquo.python.Python;
+          import com.chaquo.python.android.AndroidPlatform;
+
+          public class MainActivity extends Activity {
+              private static boolean started = false;
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
+                  if (!started) {
+                      started = true;
+                      new Thread(() -> Python.getInstance().getModule("arbitrage_tool").callAttr("main")).start();
+                  }
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.getSettings().setUseWideViewPort(true);
+                  web.getSettings().setLoadWithOverviewMode(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) v.postDelayed(() -> v.loadUrl("http://127.0.0.1:8000/"), 700);
+                      }
+                  });
+                  setContentView(web);
+                  web.loadUrl("http://127.0.0.1:8000/");
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+          }
+          END
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Arbitrage-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+        
